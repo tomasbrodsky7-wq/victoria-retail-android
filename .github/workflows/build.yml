@@ -1,4 +1,4 @@
-name: Sestavit APK
+name: Sestavit aplikaci (APK a balíček pro Google Play)
 
 on:
   workflow_dispatch:
@@ -8,31 +8,70 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KS_ENC: ${{ secrets.ANDROID_KEYSTORE_ENC }}
+      KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - name: Instalace
         run: npm install
       - name: Android projekt
         run: npx cap add android
+      - name: Otáčení obrazovky
+        run: |
+          sed -i 's/android:launchMode="singleTask"/android:launchMode="singleTask" android:screenOrientation="fullSensor"/' android/app/src/main/AndroidManifest.xml
+          grep -q fullSensor android/app/src/main/AndroidManifest.xml
       - name: Ikony
         run: |
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           cp -r res-icons/* android/app/src/main/res/
+      - name: Verze aplikace
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+          grep -n "targetSdkVersion\|compileSdkVersion" android/variables.gradle
+      - name: Podpisový klíč
+        id: sign
+        run: |
+          if [ -n "$KS_PASS" ] && [ -n "$KS_ENC" ] && [ -n "$KS_ALIAS" ]; then
+            echo "$KS_ENC" | base64 -d > ks.enc
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KS_PASS -in ks.enc -out "$RUNNER_TEMP/upload.jks"
+            cp signing.gradle android/app/signing.gradle
+            echo 'apply from: "signing.gradle"' >> android/app/build.gradle
+            echo "signed=1" >> "$GITHUB_OUTPUT"
+            echo "KS_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          else
+            echo "Podpisový klíč není nastaven, sestaví se jen testovací APK."
+            echo "signed=0" >> "$GITHUB_OUTPUT"
+          fi
       - name: Synchronizace
         run: npx cap sync android
-      - name: Sestavení APK
+      - name: Sestavení testovacího APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+      - name: Sestavení podepsaného APK a balíčku pro Google Play
+        if: steps.sign.outputs.signed == '1'
+        run: |
+          cd android
+          ./gradlew bundleRelease assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: Victoria-Retail-APK
+          name: Victoria-Retail-APK-testovaci
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.signed == '1'
+        with:
+          name: Victoria-Retail-pro-Google-Play
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/apk/release/app-release.apk
